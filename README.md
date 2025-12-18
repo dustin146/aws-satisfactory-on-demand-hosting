@@ -1,148 +1,153 @@
-# Satisfactory Cloud: Serverless-Orchestrated Dedicated Hosting
+# On-Demand EC2 Hosting with Serverless Control Plane
 
-A high-performance game server architecture featuring automated lifecycle management, custom Discord integration, and proactive cost optimization.
+This project demonstrates a **CloudOps-style pattern for running on-demand compute** using AWS, where resources are started only when needed, monitored during use, and shut down automatically to control cost.
+
+While the workload in this case is a Satisfactory dedicated game server, the underlying design applies to **any bursty, user-initiated compute workload**.
+
+---
+
+## Why This Exists
+
+Always-on compute is expensive and often unnecessary. Many workloads:
+- Are used intermittently
+- Require fast startup
+- Do not justify 24/7 runtime costs
+
+This project explores how to:
+- Start EC2 instances on demand
+- Expose control safely to end users
+- Detect real workload activity
+- Shut systems down automatically when idle
+- Avoid persistent infrastructure for orchestration
 
 ---
 
 ## Architecture Overview
 
-This project leverages a hybrid cloud approach to deliver an **on-demand multiplayer gaming experience** while minimizing operational costs.
-
 **Compute**
 - AWS EC2 (`t3.xlarge`)
-- Ubuntu Server
-- SteamCMD
+- Ubuntu Server 22.04
+- SteamCMD-managed application runtime
 
-**Orchestration**
+**Control Plane**
 - AWS Lambda (Python)
-- Triggered via API Gateway (HTTP API)
+- API Gateway (HTTP API)
 
-**Interface**
-- Discord Slash Commands
+**User Interface**
+- Discord slash commands:
   - Start
   - Stop
   - Status
 
+No always-on orchestration servers are required.
+
+---
+
 ## Networking
 
 - Custom VPC
-- Isolated public and private subnets
-- Security group rules for required ports:
+- Public subnets
+- Security groups scoped to required traffic only:
   - **UDP:** `7777`
   - **TCP:** `7777`, `8888`
 
+---
+
+## Operational Behavior
+
+- EC2 instance is stopped by default
+- User initiates startup via Discord
+- Instance boots and reports status
+- Activity is monitored at the network level
+- Instance shuts down automatically after sustained inactivity
 
 ---
 
-## Key Features
+## Key Operational Challenges
 
-### Dynamic Server Discovery
-Automatically fetches the instance’s public IP and posts it to Discord, avoiding the cost of a static Elastic IP.
+### 1. Detecting Real Activity on UDP Workloads
 
-### Cost Optimization Watchdog
-A custom Bash *Watchdog* script monitors real UDP traffic and shuts down the instance when idle, reducing AWS costs by up to **90%**.
-
-### Serverless Control Plane
-A zero-infrastructure Discord bot manages the EC2 lifecycle without requiring a persistent server or listener.
-
----
-
-## Technical Challenges (and Solutions)
-
-### 1. The “UDP Ghost” Problem
-
-**Challenge**  
-Standard Linux tools (`ss`, `netstat`) do not track UDP sessions the same way they do TCP connections. This caused traditional auto-shutdown logic to incorrectly assume the server was idle while players were connected.
+**Problem**  
+Traditional Linux tools (`ss`, `netstat`) provide poor visibility into UDP session state. This caused false idle detections while users were actively connected.
 
 **Solution**  
-Implemented a traffic-based detection script using `/proc/net/dev`. By sampling byte deltas over a two-minute window, the script reliably distinguishes active gameplay traffic from background noise, preventing premature shutdowns.
+Implemented a traffic-based watchdog using `/proc/net/dev` that samples byte deltas over a rolling window to distinguish gameplay traffic from background noise.
+
+**Result**  
+Reliable idle detection without prematurely terminating active sessions.
 
 ---
 
-### 2. Discord’s 3-Second Timeout
+### 2. Discord Interaction Timeouts
 
-**Challenge**  
-Discord requires an interaction response within three seconds. AWS Lambda cold starts and EC2 metadata queries frequently exceeded this window.
+**Problem**  
+Discord requires responses within three seconds. Lambda cold starts and EC2 state checks often exceeded this limit.
+
+**Solution**
+- Increased Lambda memory allocation to reduce cold start latency
+- Implemented Discord’s deferred response pattern to acknowledge commands immediately and complete operations asynchronously
+
+---
+
+### 3. Linux Process & Permission Management
+
+**Problem**  
+Managing SteamCMD and server binaries across user contexts (`root` vs `ubuntu`) caused permission and locking issues.
 
 **Solution**  
-- Increased Lambda memory allocation to improve CPU performance
-- Implemented Discord’s **Deferred Response (Type 5)** pattern  
-  - Immediately acknowledges the command
-  - Processes AWS operations asynchronously in the background
+Implemented a dedicated `systemd` service to:
+- Enforce consistent UID/GID execution
+- Handle restarts automatically
+- Ensure clean lifecycle management
 
 ---
 
-### 3. SteamCMD Permission Hurdles
+### 4. Undocumented TCP Port Dependencies
 
-**Challenge**  
-Managing SteamCMD and Satisfactory binaries across multiple user contexts (`root` vs `ubuntu`) caused permission conflicts and execution locks.
-
-**Solution**  
-Created a dedicated `systemd` service to manage the server lifecycle, ensuring:
-- Correct UID/GID execution
-- Automatic restarts on failure
-- Clean process management
-
----
-
-### 4. Unexpected TCP Port Requirements
-
-**Challenge**  
-Official Satisfactory documentation primarily emphasizes UDP traffic for multiplayer gameplay. However, during real-world deployment, the server remained unreachable by clients despite correct UDP rules being in place.
+**Problem**  
+Despite official documentation emphasizing UDP traffic, clients failed to connect reliably with UDP-only security group rules.
 
 **Discovery**  
-Through packet inspection, connection attempts, and iterative security group testing, it became clear that the server also requires inbound **TCP traffic on ports 7777 and 8888** for initial handshakes and service communication. This behavior was undocumented and non-obvious based on official guidance.
+Through packet inspection and iterative testing, it became clear that initial handshakes require inbound TCP traffic on ports `7777` and `8888`.
 
-**Solution**  
-Security group rules were updated to explicitly allow:
+**Solution**
+Security groups were updated to explicitly allow:
 - **UDP:** `7777`
 - **TCP:** `7777`, `8888`
 
-Once these TCP ports were opened, client connectivity stabilized immediately and consistently across restarts.
-
 **Outcome**  
-This adjustment resolved intermittent connection failures and reinforced the importance of validating real traffic behavior rather than relying solely on vendor documentation.
+Connectivity stabilized immediately, highlighting the importance of validating real traffic behavior rather than relying solely on vendor documentation.
 
 ---
 
-## Tech Stack
+## Cost Characteristics
 
-**Cloud**
-- AWS EC2
-- AWS Lambda
+By combining on-demand startup, automated shutdown, and dynamic IP discovery:
+
+- **EC2 runtime:** ~$0.17/hour (only while active)
+- **EBS storage:** ~$3/month
+- **Typical monthly cost:** ~$5–$15 (usage dependent)
+
+This replaces a ~$120/month always-on server with equivalent functionality.
+
+---
+
+## Technologies Used
+
+**AWS**
+- EC2
+- Lambda
 - API Gateway
 - CloudWatch
 - VPC
 - IAM
 
 **Languages**
-- Python (Boto3)
+- Python (boto3)
 - Bash
 
-**Tools**
+**OS & Tools**
+- Ubuntu Server
+- systemd
 - SteamCMD
 - Discord Developer Portal
-- Ubuntu Server 22.04
-
----
-
-## Project Gallery
-
-### Discord Bot
-<img width="636" height="495" alt="discordBot" src="https://github.com/user-attachments/assets/c68de57d-e28a-4ad3-b46a-be16c7c402fa" />
-
-### Resource Map
-<img width="1660" height="363" alt="resourceMap" src="https://github.com/user-attachments/assets/861d2c44-759e-42f9-900d-8b512899bd64" />
-
-### Server Status
-<img width="1089" height="216" alt="serverStatus" src="https://github.com/user-attachments/assets/57355c39-c210-4e19-a6fa-4cfde6ef26ec" />
-
----
-
-## Cost Breakdown
-
-By combining automated shutdown logic with dynamic IP discovery, the estimated monthly cost for a high-performance dedicated server (normally ~$120/month) is reduced to:
-
-- **Instance runtime:** ~$0.17/hour (only while playing)
-- **EBS storage:** ~$3.00/month
-- **Total:** ~$5–$15/month (usage dependent)
